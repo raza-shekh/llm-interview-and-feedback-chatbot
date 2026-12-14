@@ -1,0 +1,3 @@
+._llm-engineering/*
+__pycache__
+.env
