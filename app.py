@@ -1,111 +1,201 @@
-from re import S
-from turtle import position
-
-from idna import valid_contextj
 import streamlit as st
-from config import get_chat  # Assuming your function in config.py is named get_chat
+from config import get_chat
 
-st.set_page_config(page_title="Streamlit Chat", page_icon="💬")
-st.title("Chatbot")
+DEFAULT_MODEL = "gemini-3.5-flash-lite"
+MAX_USER_MESSAGES = 5
 
-if "setup_complete" not in st.session_state:
-    st.session_state.setup_complete = False
-if "user_message_count" not in st.session_state:
-    st.session_state.user_message_count=0
-if "feedback_shown" not in st.session_state:
-    st.session_state.feedback_shown = False
-if "messages" not in st.session_state:
-    st.session_state.messages = []
-if "chat_complete" not in st.session_state:
-    st.session_state.chat_complete = False
+
+def init_session_state():
+    """Initialize all required session state variables."""
+    defaults = {
+        "setup_complete": False,
+        "user_message_count": 0,
+        "chat_complete": False,
+        "messages": [],
+        "openai_model": DEFAULT_MODEL,
+        "name": "",
+        "experience": "",
+        "skills": "",
+        "level": "Junior",
+        "position": "Data Scientist",
+        "company": "Amazon",
+    }
+    for key, value in defaults.items():
+        if key not in st.session_state:
+            st.session_state[key] = value
+
+
 def complete_setup():
-    st.session_state.setup_complete = True
-    
-if not st.session_state.setup_complete:
-    st.subheader("personal information", divider='rainbow')
-    session = st.session_state
-    if "name" not in session:
-        session['name']=''
-    if "experience" not in session:
-        session['experience']=''
-    if "skills" not in session:
-        session['skills']=''
-        
-    session['name'] = st.text_input(label='Name',max_chars=None,value=session['name'],placeholder="Enter your name")
-    session['experience'] = st.text_area(label="Experience",height=None,max_chars=None,value=session['experience'],placeholder="Describe your experience")
-    session['skills'] = st.text_area(label='Skills',height=None,max_chars=None,value=session['skills'],placeholder="List your skills")
+    """Callback to mark setup as complete if required fields are filled."""
+    if st.session_state.name.strip():
+        st.session_state.setup_complete = True
+    else:
+        st.warning("Please enter your name before starting the interview.")
 
-    st.write(f"**Your Name**:{session['name']}")
-    st.write(f"**Your Experience**:{session['experience']}")
-    st.write(f"**Your Skills**:{session['skills']}")
 
-    st.subheader('Compnay and position', divider='rainbow')
-    col1,col2 = st.columns(2)
-    with col1:
-        session['level'] = st.radio(
-            "choose level",
-            key="visibility",
-            options=['Junior',"Mid-level",'Senior']
-        )
+def restart_interview():
+    """Callback to clear session state and return to a fresh setup form."""
+    st.session_state.clear()
 
-    with col2:
-        session['position'] = st.selectbox(
-            "Choose a position",
-            ("Data Scientist","Data Engineer","ML Engineer","BI Analyst","Financial Analyst")
-        )
 
-    session['company'] = st.selectbox(
-        "Choose a company",
-        ("Amazon","Meta","Apple","TCS","Deutsche bank")
+def build_interviewer_prompt() -> str:
+    """Create the system prompt for the AI interviewer."""
+    s = st.session_state
+    return (
+        f"You are an HR executive interviewing a candidate named {s.name} "
+        f"with experience in '{s.experience}' and skills in '{s.skills}'. "
+        f"Conduct a realistic job interview for the {s.level} {s.position} "
+        f"role at {s.company}. Ask one question at a time."
     )
 
-    st.write(f"**Your information**:{session['level']} - {session['position']} - {session['company']}")
-    
-    if st.button("start Interview",on_click=complete_setup):
-        st.write("Setup complete. Starting interview...")
 
-if st.session_state.setup_complete and not st.session_state.feedback_shown and not st.session_state.chat_complete:
-    session = st.session_state
-    st.info("""
-            Start by introducing yourself
-            """,
-            icon="")
-    if "openai_model" not in st.session_state:
-        st.session_state["openai_model"] = "gemini-3.5-flash-lite"
+def render_setup_form():
+    """Render Phase 1: Candidate Information & Role Selection."""
+    st.subheader("Personal Information", divider="rainbow")
 
-    # Initialize the LLM using the model stored in session_state
-    llm = get_chat(model=st.session_state["openai_model"])
+    st.session_state.name = st.text_input(
+        label="Name",
+        value=st.session_state.name,
+        placeholder="Enter your name",
+    )
+    st.session_state.experience = st.text_area(
+        label="Experience",
+        value=st.session_state.experience,
+        placeholder="Describe your experience",
+    )
+    st.session_state.skills = st.text_area(
+        label="Skills",
+        value=st.session_state.skills,
+        placeholder="List your skills",
+    )
 
+    st.subheader("Company and Position", divider="rainbow")
+    col1, col2 = st.columns(2)
+    with col1:
+        st.session_state.level = st.radio(
+            "Choose level",
+            options=["Junior", "Mid-level", "Senior"],
+            index=["Junior", "Mid-level", "Senior"].index(st.session_state.level),
+        )
+    with col2:
+        positions = (
+            "Data Scientist",
+            "Data Engineer",
+            "ML Engineer",
+            "BI Analyst",
+            "Financial Analyst",
+        )
+        st.session_state.position = st.selectbox("Choose a position", positions)
+
+    companies = ("Amazon", "Meta", "Apple", "TCS", "Deutsche bank")
+    st.session_state.company = st.selectbox("Choose a company", companies)
+
+    st.markdown("---")
+    st.write(
+        f"**Summary:** {st.session_state.name or 'Candidate'} | "
+        f"{st.session_state.level} {st.session_state.position} at {st.session_state.company}"
+    )
+
+    st.button("Start Interview", type="primary", on_click=complete_setup)
+
+
+def render_interview_chat():
+    """Render Phase 2: Interactive Q&A Chat."""
+    st.info("Start by introducing yourself.", icon="ℹ️")
+
+    llm = get_chat(model=st.session_state.openai_model)
+
+    # Seed system prompt on first load
     if not st.session_state.messages:
-        st.session_state.messages = [{
-            "role":"system",
-            "content":f"You are an HR executive that interviews an interviewee called {session['name']} "
-                      f" with experience {session['experience']} and skills {session['skills']}. "
-                      f" You should interview them for the position {session['level']} {session['position']} at the company {
-                      session['company']}"}]
+        st.session_state.messages = [
+            {"role": "system", "content": build_interviewer_prompt()}
+        ]
 
+    # Display chat history (excluding system prompt)
     for message in st.session_state.messages:
-        if message['role']!='system':
-            with st.chat_message(message['role']):
-                st.markdown(message['content'])
-                
-    # Display previous messages on app rerun
-    for message in st.session_state.messages:
-        with st.chat_message(message["role"]):
-            st.markdown(message["content"])
+        if message["role"] != "system":
+            with st.chat_message(message["role"]):
+                st.markdown(message["content"])
 
-    # Handle new user input
-    if st.session_state.user_message_count<5:
-        if prompt := st.chat_input("Your answer.",max_chars=1000):
+    # Handle user input
+    if st.session_state.user_message_count < MAX_USER_MESSAGES:
+        if prompt := st.chat_input("Your answer...", max_chars=1000):
             st.session_state.messages.append({"role": "user", "content": prompt})
             with st.chat_message("user"):
                 st.markdown(prompt)
-            if st.session_state.user_message_count<4:
+
+            # Generate interviewer response for the first 4 turns
+            if st.session_state.user_message_count < MAX_USER_MESSAGES - 1:
                 with st.chat_message("assistant"):
                     stream = llm.stream(st.session_state.messages)
                     response = st.write_stream(stream)
-                st.session_state.messages.append({"role": "assistant", "content": response})
-            st.session_state.user_message_count +=1
-            
-    if st.session_state.user_message_count>=5:
-        st.session_state.chat_complete = True
+                st.session_state.messages.append(
+                    {"role": "assistant", "content": response}
+                )
+
+            st.session_state.user_message_count += 1
+
+            if st.session_state.user_message_count >= MAX_USER_MESSAGES:
+                st.session_state.chat_complete = True
+                st.rerun()
+
+
+def render_feedback():
+    """Render Phase 3: Interview Evaluation & Restart Option."""
+    st.subheader("Feedback", divider="rainbow")
+
+    if "feedback_text" not in st.session_state:
+        conversation_history = "\n".join(
+            f"{msg['role']}: {msg['content']}"
+            for msg in st.session_state.messages
+            if msg["role"] != "system"
+        )
+
+        feedback_llm = get_chat(model=st.session_state.openai_model)
+        feedback_messages = [
+            {
+                "role": "system",
+                "content": (
+                    "You are a helpful tool that provides feedback on an interviewee's performance.\n"
+                    "Before the feedback, give a score from 1 to 10.\n"
+                    "Follow this exact format:\n"
+                    "Overall Score: <score>/10\n"
+                    "Feedback: <detailed feedback>\n"
+                    "Give only the feedback and do not ask any additional questions."
+                ),
+            },
+            {
+                "role": "user",
+                "content": (
+                    "Evaluate the following interview transcript. Remember you are only an evaluation tool "
+                    f"and should not continue the conversation:\n\n{conversation_history}"
+                ),
+            },
+        ]
+
+        with st.spinner("Generating feedback..."):
+            stream = feedback_llm.stream(feedback_messages)
+            st.session_state.feedback_text = st.write_stream(stream)
+    else:
+        st.markdown(st.session_state.feedback_text)
+
+    st.markdown("---")
+    st.button("Restart Interview", type="primary", on_click=restart_interview)
+
+
+def main():
+    st.set_page_config(page_title="AI Interview Chatbot", page_icon="💬")
+    st.title("AI Interview Chatbot")
+
+    init_session_state()
+
+    if not st.session_state.setup_complete:
+        render_setup_form()
+    elif not st.session_state.chat_complete:
+        render_interview_chat()
+    else:
+        render_feedback()
+
+
+if __name__ == "__main__":
+    main()
